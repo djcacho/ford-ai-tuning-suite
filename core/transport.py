@@ -4,6 +4,18 @@ from typing import Dict, Any, Optional
 
 from core.stm32_bus import STM32SerialBus
 
+DEFAULT_NETWORK_CONFIG: Dict[str, Any] = {
+    "protocol": "CAN_FD",
+    "nominal_bitrate": 500000,
+    "arbitration_bitrate": 500000,
+    "data_bitrate": 2000000,
+    "obd_pins": [6, 14],
+    "modules": {
+        "ECM": {"tx_id": "0x7E0", "rx_id": "0x7E8"},
+        "TCM": {"tx_id": "0x7E1", "rx_id": "0x7E9"},
+    },
+}
+
 
 class FordCANTransport:
     """Capa de transporte CAN / CAN-FD + ISO-TP (ISO 15765-2) para módulos Ford."""
@@ -41,7 +53,9 @@ class FordCANTransport:
             if isinstance(obd_pins, (list, tuple)):
                 pins_key = "_".join(str(p) for p in obd_pins)
             else:
-                pins_key = str(obd_pins).strip().upper().replace("-", "_").replace("/", "_")
+                pins_key = (
+                    str(obd_pins).strip().upper().replace("-", "_").replace("/", "_")
+                )
 
             pin_to_mux = {
                 "6_14": STM32SerialBus.BUS_HSCAN_6_14,
