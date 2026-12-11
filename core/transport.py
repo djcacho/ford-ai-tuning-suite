@@ -2,6 +2,8 @@ import can
 import isotp
 from typing import Dict, Any, Optional
 
+from core.stm32_bus import STM32SerialBus
+
 
 class FordCANTransport:
     """Capa de transporte CAN / CAN-FD + ISO-TP (ISO 15765-2) para módulos Ford."""
@@ -18,51 +20,70 @@ class FordCANTransport:
         protocol = self.network_cfg.get("protocol", "CAN_FD").upper()
         is_fd = protocol == "CAN_FD"
 
-        bus_kwargs: Dict[str, Any] = {
-            "interface": self.interface,
-            "channel": self.channel,
-            "bitrate": self.network_cfg.get("arbitration_bitrate", 500000),
-            "fd": is_fd,
-        }
+        if self.interface == "virtual":
+            self.bus = can.interface.Bus(interface="virtual", channel=self.channel, fd=is_fd)
+        elif self.interface == "socketcan":
+            self.bus = can.interface.Bus(
+                interface="socketcan",
+                channel=self.channel,
+                fd=is_fd,
+                bitrate=self.network_cfg.get("nominal_bitrate", 500000),
+                data_bitrate=self.network_cfg.get("data_bitrate", 2000000) if is_fd else None,
+            )
+        elif self.interface == "gs_usb":
+            self.bus = can.interface.Bus(
+                interface="gs_usb",
+                channel=0,
+                bitrate=self.network_cfg.get("nominal_bitrate", 500000),
+            )
+        elif self.interface == "stm32":
+            obd_pins = self.network_cfg.get("obd_pins", "6_14")
+            if isinstance(obd_pins, (list, tuple)):
+                pins_key = "_".join(str(p) for p in obd_pins)
+            else:
+                pins_key = str(obd_pins).strip().upper().replace("-", "_").replace("/", "_")
 
-        if is_fd:
-            bus_kwargs["data_bitrate"] = self.network_cfg.get("data_bitrate", 2000000)
+            pin_to_mux = {
+                "6_14": STM32SerialBus.BUS_HSCAN_6_14,
+                "HSCAN": STM32SerialBus.BUS_HSCAN_6_14,
+                "HS_CAN": STM32SerialBus.BUS_HSCAN_6_14,
+                "3_11": STM32SerialBus.BUS_MSCAN_3_11,
+                "MSCAN": STM32SerialBus.BUS_MSCAN_3_11,
+                "MS_CAN": STM32SerialBus.BUS_MSCAN_3_11,
+                "12_13": STM32SerialBus.BUS_AUX_12_13,
+                "AUX": STM32SerialBus.BUS_AUX_12_13,
+            }
+            mux_channel = pin_to_mux.get(pins_key, STM32SerialBus.BUS_HSCAN_6_14)
+            self.bus = STM32SerialBus(
+                channel=self.channel,
+                fd=is_fd,
+                obd_bus=mux_channel,
+            )
+        else:
+            raise ValueError(f"Interfaz CAN no soportada: {self.interface}")
 
-        self.bus = can.interface.Bus(**bus_kwargs)
-
-    def get_isotp_stack(self, module_name: str = "ECM") -> isotp.CanStack:
-        """Retorna una instancia ISO-TP configurada para el módulo solicitado (ECM, TCM, etc.)."""
-        if self.bus is None:
-            self.connect()
+    def get_isotp_stack(self, module_name: str, tx_id: int, rx_id: int) -> isotp.CanStack:
+        """Crea o retorna un stack ISO-TP (ISO 15765-2) para un módulo específico (ej. PCM, TCM)."""
+        if not self.bus:
+            raise RuntimeError("El bus CAN no está conectado. Llama a connect() primero.")
 
         if module_name in self._stacks:
             return self._stacks[module_name]
 
-        modules = self.network_cfg.get("modules", {})
-        if module_name not in modules:
-            raise KeyError(f"Módulo '{module_name}' no definido en el perfil de red.")
-
-        mod_cfg = modules[module_name]
-        tx_id = int(mod_cfg["tx_id"], 16)
-        rx_id = int(mod_cfg["rx_id"], 16)
-
         is_fd = self.network_cfg.get("protocol", "CAN_FD").upper() == "CAN_FD"
+        addr_mode = isotp.AddressingMode.Normal_11bits if tx_id <= 0x7FF else isotp.AddressingMode.Normal_29bits
 
-        address = isotp.Address(
-            isotp.AddressingMode.Normal_11bits,
-            txid=tx_id,
-            rxid=rx_id,
-        )
-
+        address = isotp.Address(addr_mode, txid=tx_id, rxid=rx_id)
         params = {
             "stmin": 0,
             "blocksize": 8,
             "wftmax": 0,
-            "ll_data_length": 64 if is_fd else 8,
+            "tx_data_length": 64 if is_fd else 8,
             "tx_padding": 0xCC,
             "rx_flowcontrol_timeout": 1000,
             "rx_consecutive_frame_timeout": 1000,
             "can_fd": is_fd,
+            "bitrate_switch": is_fd,
         }
 
         stack = isotp.CanStack(bus=self.bus, address=address, params=params)
@@ -70,8 +91,7 @@ class FordCANTransport:
         return stack
 
     def close(self) -> None:
-        """Cierra las pilas ISO-TP y libera el bus CAN."""
-        self._stacks.clear()
-        if self.bus is not None:
+        if self.bus:
             self.bus.shutdown()
             self.bus = None
+        self._stacks.clear()
