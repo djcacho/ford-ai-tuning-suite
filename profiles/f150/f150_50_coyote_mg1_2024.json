@@ -1,0 +1,90 @@
+{
+  "vehicle": {
+    "make": "Ford",
+    "model": "F-150 / Mustang",
+    "years": [2021, 2022, 2023, 2024, 2025, 2026],
+    "engine": "5.0L Coyote V8",
+    "ecu": "Bosch MG1CS036",
+    "transmission": "10R80",
+    "fuel_type": "Gasoline"
+  },
+  "vin_match": {
+    "wmi": ["1FT", "1FA"],
+    "engine_code_pos8": ["5"]
+  },
+  "network": {
+    "protocol": "CAN_FD",
+    "nominal_bitrate_kbps": 500,
+    "data_bitrate_kbps": 2000,
+    "modules": {
+      "ECM": {
+        "tx_id": "0x7E0",
+        "rx_id": "0x7E8"
+      },
+      "TCM": {
+        "tx_id": "0x7E1",
+        "rx_id": "0x7E9"
+      }
+    }
+  },
+  "pids": {
+    "engine_rpm": {
+      "did": "0xF40C",
+      "module": "ECM",
+      "scale": 0.25,
+      "offset": 0,
+      "unit": "rpm"
+    },
+    "spark_advance_actual": {
+      "did": "0xF40E",
+      "module": "ECM",
+      "scale": 0.5,
+      "offset": -64,
+      "unit": "deg",
+      "signed": true
+    },
+    "lambda_bank1": {
+      "did": "0x0321",
+      "module": "ECM",
+      "scale": 0.0001,
+      "offset": 0,
+      "unit": "lambda"
+    },
+    "knock_retard_cyl1": {
+      "did": "0x0386",
+      "module": "ECM",
+      "scale": 0.1,
+      "offset": 0,
+      "unit": "deg",
+      "signed": true
+    },
+    "maf_airflow_gps": {
+      "did": "0xF410",
+      "module": "ECM",
+      "scale": 0.01,
+      "offset": 0,
+      "unit": "g/s"
+    },
+    "trans_fluid_temp": {
+      "did": "0x1E1C",
+      "module": "TCM",
+      "scale": 1.0,
+      "offset": -40,
+      "unit": "F"
+    }
+  },
+  "ai_safety_guardrails": {
+    "max_knock_retard_deg": 2.5,
+    "min_lambda_wot": 0.80,
+    "max_lambda_wot": 0.88,
+    "max_coolant_temp_f": 225,
+    "max_trans_temp_f": 230,
+    "calibration_tables": [
+      "torque_demand_to_load",
+      "spark_advance_borderline_knock",
+      "cam_timing_intake_exhaust_vct",
+      "fuel_enrichment_wot_lambda",
+      "10r80_shift_pressure_and_schedule"
+    ]
+  }
+}
