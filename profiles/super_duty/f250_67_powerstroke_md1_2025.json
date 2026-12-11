@@ -1,0 +1,84 @@
+{
+  "metadata": {
+    "make": "Ford",
+    "model": "F-250 Super Duty",
+    "model_year": "2025+",
+    "engine": "6.7L Power Stroke V8 Turbo Diesel",
+    "ecu": "Bosch MD1CS006 / Ford ECM",
+    "tcu": "10R140 TorqShift TCM",
+    "profile_version": "1.0.0"
+  },
+  "network": {
+    "protocol": "CAN_FD",
+    "nominal_bitrate_bps": 500000,
+    "data_bitrate_bps": 2000000,
+    "isotp_padding": true,
+    "modules": {
+      "ECM": {
+        "tx_id": "0x7E0",
+        "rx_id": "0x7E8"
+      },
+      "TCM": {
+        "tx_id": "0x7E1",
+        "rx_id": "0x7E9"
+      }
+    }
+  },
+  "pids": {
+    "ECM": {
+      "ENGINE_RPM": {
+        "did": "0xF40C",
+        "bytes": 2,
+        "scale": 0.25,
+        "offset": 0.0,
+        "unit": "rpm"
+      },
+      "RAIL_PRESSURE": {
+        "did": "0xF423",
+        "bytes": 2,
+        "scale": 10.0,
+        "offset": 0.0,
+        "unit": "kPa"
+      },
+      "BOOST_PRESSURE": {
+        "did": "0x0412",
+        "bytes": 2,
+        "scale": 0.1,
+        "offset": -101.3,
+        "unit": "kPa"
+      },
+      "EGT_BANK1_PRE_TURBO": {
+        "did": "0x0478",
+        "bytes": 2,
+        "scale": 0.1,
+        "offset": -40.0,
+        "unit": "C"
+      }
+    },
+    "TCM": {
+      "TRANS_FLUID_TEMP": {
+        "did": "0x1E1C",
+        "bytes": 2,
+        "scale": 0.1,
+        "offset": -40.0,
+        "unit": "C"
+      },
+      "CURRENT_GEAR": {
+        "did": "0x1E12",
+        "bytes": 1,
+        "scale": 1.0,
+        "offset": 0.0,
+        "unit": "gear"
+      }
+    }
+  },
+  "ai_safety_guardrails": {
+    "read_only_default": true,
+    "require_park_or_neutral_for_write": true,
+    "max_egt_c": 850.0,
+    "max_boost_kpa": 280.0,
+    "max_rail_pressure_kpa": 250000.0,
+    "max_trans_fluid_temp_c": 115.0,
+    "min_battery_voltage_v": 12.2
+  }
+}
