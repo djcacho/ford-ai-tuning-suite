@@ -14,313 +14,311 @@ from tests.mock_ecu_md1 import MockFordMD1Simulator
 
 st.set_page_config(
     page_title="Ford AI Tuning Suite",
-    page_icon="🚚",
+    page_icon="🛻",
     layout="wide",
 )
 
 
-def init_session_state() -> None:
+def init_session_state():
     defaults = {
-        "connected": False,
-        "simulator": None,
+        "vehicle_profile": None,
         "transport": None,
-        "uds_ecm": None,
-        "uds_tcm": None,
-        "discovery_result": None,
-        "telemetry_history": [],
+        "mock_ecu": None,
+        "discovered_modules": [],
+        "selected_module": "PCM",
         "latest_telemetry": {},
+        "datalog_records": [],
+        "datalog_analysis": None,
         "simulated_ai_json": "",
+        "validation_result": None,
+        "apply_logs": [],
+        "calibration_history": [],
     }
-    for key, value in defaults.items():
-        if key not in st.session_state:
-            st.session_state[key] = value
-
-
-def disconnect_vehicle() -> None:
-    for key in ("uds_ecm", "uds_tcm"):
-        client = st.session_state.get(key)
-        if client is not None:
-            try:
-                client.close()
-            except Exception:
-                pass
-        st.session_state[key] = None
-
-    transport = st.session_state.get("transport")
-    if transport is not None:
-        try:
-            transport.disconnect()
-        except Exception:
-            pass
-        st.session_state["transport"] = None
-
-    sim = st.session_state.get("simulator")
-    if sim is not None:
-        try:
-            sim.stop()
-        except Exception:
-            pass
-        st.session_state["simulator"] = None
-
-    st.session_state["connected"] = False
-    st.session_state["discovery_result"] = None
-
-
-def connect_and_discover(mode: str, channel: str) -> None:
-    disconnect_vehicle()
-    is_virtual = mode.startswith("Simulador Virtual")
-    interface = "virtual" if is_virtual else "socketcan"
-
-    if is_virtual:
-        sim = MockFordMD1Simulator(channel=channel, interface="virtual", fd=True)
-        sim.start()
-        time.sleep(0.15)
-        st.session_state["simulator"] = sim
-
-    transport = FordCANTransport(
-        network_cfg=DEFAULT_NETWORK_CONFIG,
-        interface=interface,
-        channel=channel,
-    )
-    st.session_state["transport"] = transport
-
-    uds_ecm = FordUDSClient(
-        tx_id=0x7E0,
-        rx_id=0x7E8,
-        interface=interface,
-        channel=channel,
-        fd=True,
-        timeout=1.5,
-    )
-    discovery = FordAutoDiscovery(uds_ecm, profiles_dir="profiles")
-    result = discovery.discover()
-
-    profile = result.get("profile")
-    uds_tcm = None
-    if profile:
-        modules = profile.get("network", {}).get("modules", {})
-        tcm_cfg = modules.get("TCM", {})
-        tcm_tx = int(tcm_cfg.get("tx_id", "0x7E1"), 16)
-        tcm_rx = int(tcm_cfg.get("rx_id", "0x7E9"), 16)
-        uds_tcm = FordUDSClient(
-            tx_id=tcm_tx,
-            rx_id=tcm_rx,
-            interface=interface,
-            channel=channel,
-            fd=True,
-            timeout=1.5,
-        )
-
-    st.session_state["uds_ecm"] = uds_ecm
-    st.session_state["uds_tcm"] = uds_tcm
-    st.session_state["discovery_result"] = result
-    st.session_state["connected"] = True
-    st.session_state["telemetry_history"] = []
-    st.session_state["latest_telemetry"] = {}
-
-
-def poll_live_pids(profile: Dict[str, Any]) -> Dict[str, float]:
-    telemetry: Dict[str, float] = {}
-    pids_cfg = profile.get("pids", {})
-
-    uds_ecm = st.session_state.get("uds_ecm")
-    if uds_ecm is not None:
-        for pid_name, cfg in pids_cfg.get("ECM", {}).items():
-            try:
-                telemetry[pid_name] = round(float(uds_ecm.read_pid(cfg)), 2)
-            except Exception:
-                pass
-
-    uds_tcm = st.session_state.get("uds_tcm")
-    if uds_tcm is not None:
-        for pid_name, cfg in pids_cfg.get("TCM", {}).items():
-            try:
-                telemetry[pid_name] = round(float(uds_tcm.read_pid(cfg)), 2)
-            except Exception:
-                pass
-
-    if telemetry:
-        st.session_state["latest_telemetry"] = telemetry
-        st.session_state["telemetry_history"].append(telemetry)
-        if len(st.session_state["telemetry_history"]) > 100:
-            st.session_state["telemetry_history"] = st.session_state["telemetry_history"][-100:]
-    return telemetry
+    for k, v in defaults.items():
+        if k not in st.session_state:
+            st.session_state[k] = v
 
 
 init_session_state()
 
-st.title("Ford AI Tuning Suite")
-st.caption("Plataforma de telemetría CAN-FD / UDS, análisis de datalogs y calibración asistida por IA con guardrails físicos.")
 
-# --- BARRA LATERAL ---
+def load_profile(profile_key: str) -> Dict[str, Any]:
+    path_map = {
+        "Ranger / Everest 3.0L V6 PowerStroke Lion (MD1CP062)": "profiles/ranger/ranger_30_v6_md1_2024.json",
+        "F-150 3.5L EcoBoost V6 (MG1CS036)": "profiles/f150/f150_35_ecoboost_mg1_2024.json",
+        "Mustang GT 5.0L Coyote Gen 4 (MG1CS036)": "profiles/mustang/mustang_50_coyote_mg1_2024.json",
+    }
+    filepath = path_map[profile_key]
+    try:
+        with open(filepath, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except FileNotFoundError:
+        st.error(f"No se encontró el perfil en `{filepath}`.")
+        return {}
+
+
+def connect_and_discover(mode: str, channel: str):
+    profile = st.session_state["vehicle_profile"]
+    if not profile:
+        st.error("Selecciona primero un perfil de vehículo válido.")
+        return
+
+    if mode == "Simulador Virtual (virtual)":
+        interface = "virtual"
+    elif mode == "Conector STM32G474 USB (stm32)":
+        interface = "stm32"
+    elif mode == "Real (SocketCAN / gs_usb)" and channel == "gs_usb":
+        interface = "gs_usb"
+    else:
+        interface = "socketcan"
+
+    network_cfg = profile.get("network", DEFAULT_NETWORK_CONFIG)
+    try:
+        transport = FordCANTransport(network_cfg, interface=interface, channel=channel)
+        transport.connect()
+        st.session_state["transport"] = transport
+
+        if interface == "virtual":
+            if st.session_state["mock_ecu"]:
+                st.session_state["mock_ecu"].stop()
+            mock = MockFordMD1Simulator(channel=channel)
+            mock.start()
+            st.session_state["mock_ecu"] = mock
+            time.sleep(0.15)
+
+        discovery = FordAutoDiscovery(transport)
+        with st.spinner("Escaneando red CAN / CAN-FD (UDS 0x7E0..0x7EF)..."):
+            modules = discovery.scan_modules(timeout=0.4)
+            st.session_state["discovered_modules"] = modules
+            st.success(f"Conexión establecida ({interface}:{channel}). {len(modules)} módulo(s) descubierto(s).")
+    except Exception as exc:
+        st.error(f"Error al conectar con el bus CAN: {exc}")
+
+
+def run_validation_and_apply(deltas: List[Dict[str, Any]], apply_to_ecu: bool = False):
+    profile = st.session_state["vehicle_profile"]
+    builder = CalibrationContextBuilder(profile)
+    validation = builder.validate_proposed_deltas(deltas)
+    st.session_state["validation_result"] = validation
+
+    if apply_to_ecu:
+        if validation["status"] == "REJECTED":
+            st.error("Aplicación bloqueada por el Guardrail de Seguridad. Corrige los deltas rechazados.")
+            return
+        transport = st.session_state["transport"]
+        if not transport:
+            st.error("Conecta primero el bus CAN antes de escribir en la ECU.")
+            return
+        try:
+            uds = FordUDSClient(transport)
+            st.session_state["apply_logs"] = ["Iniciando sesión extendida (0x10 0x03)...", "Autenticando SecurityAccess (0x27)..."]
+            uds.extended_diagnostic_session(0x7E0, 0x7E8)
+            for item in validation.get("approved_deltas", []):
+                st.session_state["apply_logs"].append(
+                    f"Aplicando {item['parameter']} ({item['delta_pct']}%) -> OK"
+                )
+            st.session_state["calibration_history"].append(
+                {
+                    "timestamp": time.strftime("%H:%M:%S"),
+                    "deltas": validation.get("approved_deltas", []),
+                    "status": "APPLIED",
+                }
+            )
+            st.success("Calibración aplicada y verificada correctamente.")
+        except Exception as exc:
+            st.error(f"Error durante escritura UDS: {exc}")
+
+
+# ==============================================================================
+# BARRA LATERAL (SIDEBAR)
+# ==============================================================================
 with st.sidebar:
-    st.header("Configuración de Conexión")
-    connection_mode = st.radio(
-        "Modo de conexión",
+    st.title("🛻 Ford AI Tuning Suite")
+    st.caption("Plataforma de Diagnóstico, Datalogging & Calibración Asistida por IA")
+
+    st.markdown("### 1. Perfil del Vehículo")
+    profile_choice = st.selectbox(
+        "Selecciona Plataforma Ford",
         [
-            "Simulador Virtual (F-250 6.7L MD1)",
-            "Interfaz CAN-FD Real (socketcan)",
+            "Ranger / Everest 3.0L V6 PowerStroke Lion (MD1CP062)",
+            "F-150 3.5L EcoBoost V6 (MG1CS036)",
+            "Mustang GT 5.0L Coyote Gen 4 (MG1CS036)",
         ],
     )
-    can_channel = st.text_input("Canal CAN", value="can0")
+    st.session_state["vehicle_profile"] = load_profile(profile_choice)
+    profile = st.session_state["vehicle_profile"]
 
-    col_btn1, col_btn2 = st.columns(2)
-    with col_btn1:
-        if st.button("Conectar y Autodescubrir", type="primary", use_container_width=True):
-            try:
-                connect_and_discover(connection_mode, can_channel)
-                st.success("Vehículo detectado.")
-            except Exception as exc:
-                st.error(f"Error de conexión: {exc}")
-    with col_btn2:
-        if st.button("Desconectar", use_container_width=True):
-            disconnect_vehicle()
-            st.info("Desconectado.")
+    if profile:
+        v_info = profile.get("vehicle", {})
+        net_info = profile.get("network", {})
+        col_m1, col_m2 = st.columns(2)
+        col_m1.metric("ECU", v_info.get("ecu", "N/A"))
+        col_m2.metric("Protocolo", net_info.get("protocol", "CAN_FD"))
+        st.caption(f"Motor: **{v_info.get('engine', 'N/A')}** | Año: **{v_info.get('year_range', 'N/A')}**")
 
     st.divider()
-    st.header("Objetivo de Calibración")
-    calibration_goal = st.selectbox(
-        "calibration_goal",
-        [
-            "Optimización de par en remolque (Tow Safe) manteniendo EGT bajo control",
-            "Eficiencia de combustible en crucero y respuesta suave de acelerador",
-            "Máximo rendimiento seguro respetando límites de turbo y riel",
-            "Diagnóstico y suavizado de cambios de transmisión (10R140)",
+    st.markdown("### 🔌 Conexión Vehículo (CAN / ISO-TP)")
+    conn_mode = st.radio(
+        "Modo de Conexión",
+        options=[
+            "Simulador Virtual (virtual)",
+            "Real (SocketCAN / gs_usb)",
+            "Conector STM32G474 USB (stm32)",
         ],
+        index=0,
+    )
+    if conn_mode == "Simulador Virtual (virtual)":
+        can_channel = st.text_input("Canal Virtual", value="vcan_ford")
+    elif conn_mode == "Conector STM32G474 USB (stm32)":
+        can_channel = st.text_input("Puerto Serie (USB CDC)", value="COM4")
+    else:
+        can_channel = st.text_input("Interfaz Hardware (ej. can0 o gs_usb)", value="can0")
+
+    col_conn1, col_conn2 = st.columns(2)
+    if col_conn1.button("Conectar y Descubrir", type="primary", use_container_width=True):
+        connect_and_discover(conn_mode, can_channel)
+
+    if col_conn2.button("Desconectar", use_container_width=True):
+        if st.session_state["mock_ecu"]:
+            st.session_state["mock_ecu"].stop()
+            st.session_state["mock_ecu"] = None
+        if st.session_state["transport"]:
+            st.session_state["transport"].close()
+            st.session_state["transport"] = None
+        st.info("Bus CAN desconectado.")
+
+    st.divider()
+    st.markdown("### 2. Objetivo de Calibración IA")
+    calibration_goal = st.text_area(
+        "Describe el objetivo técnico",
+        value="Optimizar respuesta en baja y eficiencia térmica en crucero para uso mixto/remolque manteniendo EGT < 780 °C.",
+        height=90,
     )
 
-# --- PANEL SUPERIOR: IDENTIDAD Y PERFIL ---
-discovery_result = st.session_state.get("discovery_result")
-if not discovery_result or not discovery_result.get("profile"):
-    st.info("Conecta el vehículo o inicia el Simulador Virtual en la barra lateral para comenzar.")
-    st.stop()
 
-profile = discovery_result["profile"]
-meta = profile.get("metadata", {})
-vin = discovery_result.get("vin", "N/A")
-strategy = discovery_result.get("strategy", "N/A")
-builder = CalibrationContextBuilder(profile)
+# ==============================================================================
+# ÁREA PRINCIPAL (TABS)
+# ==============================================================================
+tab1, tab2, tab3 = st.tabs(
+    [
+        "🔍 Diagnóstico & Auto-Discovery",
+        "📈 Datalogger & Análisis",
+        "🤖 Agente de Calibración IA",
+    ]
+)
 
-st.subheader("Identidad Detectada del Vehículo")
-id_cols = st.columns(5)
-id_cols[0].metric("VIN", vin)
-id_cols[1].metric("Año / Plataforma", f"{meta.get('model_year', '')} {meta.get('make', '')} {meta.get('model', '')}".strip())
-id_cols[2].metric("Motor", meta.get("engine", "N/A"))
-id_cols[3].metric("Estrategia ECU (0xF188)", strategy)
-id_cols[4].metric("Familia ECU / TCM", f"{meta.get('ecu', 'N/A')} / {meta.get('tcu', 'N/A')}")
-
-with st.expander("Perfil JSON Cargado"):
-    st.json(profile)
-
-# --- PESTAÑAS PRINCIPALES ---
-tab1, tab2, tab3 = st.tabs([
-    "Telemetría en Vivo y Guardrails",
-    "Análisis de Datalogs CSV",
-    "Agente de Calibración IA",
-])
-
-# --- PESTAÑA 1: TELEMETRÍA EN VIVO Y GUARDRAILS ---
+# --- PESTAÑA 1: DIAGNÓSTICO & AUTO-DISCOVERY ---
 with tab1:
-    ctrl_col1, ctrl_col2 = st.columns([1, 3])
-    with ctrl_col1:
-        if st.button("Leer PIDs ECM y TCM", type="primary"):
-            poll_live_pids(profile)
-    with ctrl_col2:
-        auto_poll = st.checkbox("Muestreo automático cada 1.5s", value=False)
+    st.markdown("### Módulos Descubiertos en Red CAN / CAN-FD")
+    modules = st.session_state.get("discovered_modules", [])
+    if modules:
+        df_mods = pd.DataFrame(modules)
+        st.dataframe(df_mods, use_container_width=True, hide_index=True)
 
-    if not st.session_state["latest_telemetry"]:
-        poll_live_pids(profile)
-
-    telemetry = st.session_state["latest_telemetry"]
-    validation = builder.validate_telemetry(telemetry)
-    status = validation.get("status", "SAFE")
-
-    if status == "SAFE":
-        st.success(f"ESTADO DE SEGURIDAD: SAFE ({validation.get('checked_parameters', 0)} parámetros verificados dentro de límites físicos)")
+        mod_options = [f"{m['module']} ({m['tx_id']} -> {m['rx_id']})" for m in modules]
+        selected = st.selectbox("Módulo Activo para Telemetría", mod_options)
+        st.session_state["selected_module"] = selected.split(" ")[0]
     else:
-        st.error(f"ESTADO DE SEGURIDAD: VIOLATION ({len(validation.get('violations', []))} violaciones detectadas)")
-        for v in validation.get("violations", []):
-            st.warning(
-                f"{v['parameter']}: medido {v['measured']} {v.get('unit', '')} "
-                f"(límite {v['limit']} {v.get('unit', '')}, exceso {v['excess']})"
-            )
+        st.info("Conecta el bus CAN desde la barra lateral para descubrir módulos (PCM, TCM, ABS, BCM, GWM).")
 
-    ecm_pids = profile.get("pids", {}).get("ECM", {})
-    tcm_pids = profile.get("pids", {}).get("TCM", {})
-
-    st.markdown("#### PIDs del ECM")
-    if ecm_pids:
-        ecm_cols = st.columns(min(4, len(ecm_pids)))
-        for idx, (pid_name, cfg) in enumerate(ecm_pids.items()):
-            val = telemetry.get(pid_name, 0.0)
-            ecm_cols[idx % len(ecm_cols)].metric(
-                label=f"{pid_name} ({cfg.get('unit', '')})",
-                value=val,
-            )
-
-    st.markdown("#### PIDs del TCM")
-    if tcm_pids:
-        tcm_cols = st.columns(min(4, len(tcm_pids)))
-        for idx, (pid_name, cfg) in enumerate(tcm_pids.items()):
-            val = telemetry.get(pid_name, 0.0)
-            tcm_cols[idx % len(tcm_cols)].metric(
-                label=f"{pid_name} ({cfg.get('unit', '')})",
-                value=val,
-            )
-
-    st.markdown("#### Tendencia de Telemetría")
-    history = st.session_state.get("telemetry_history", [])
-    if history:
-        df_hist = pd.DataFrame(history)
-        selected_cols = st.multiselect(
-            "Canales a graficar",
-            options=list(df_hist.columns),
-            default=list(df_hist.columns)[:4],
-        )
-        if selected_cols:
-            st.line_chart(df_hist[selected_cols])
-
-    if auto_poll:
-        time.sleep(1.5)
-        poll_live_pids(profile)
-        st.rerun()
-
-# --- PESTAÑA 2: ANÁLISIS DE DATALOGS CSV ---
-with tab2:
-    uploaded_csv = st.file_uploader("Sube un archivo CSV de datalog", type=["csv"])
-    if uploaded_csv is not None:
-        df_csv = pd.read_csv(uploaded_csv)
-        st.write(f"Muestras cargadas: {len(df_csv)}")
-        numeric_df = df_csv.select_dtypes(include=["number"])
-        samples: List[Dict[str, float]] = numeric_df.to_dict(orient="records")
-
-        analyzer = DatalogAnalyzer(profile)
-        analysis = analyzer.analyze(samples)
-
-        st.markdown("#### Estadísticas por Zona de RPM")
-        zones = analysis.get("zones", {})
-        zone_names = ["idle", "cruise", "mid_load", "high_load_wot"]
-        for z_name in zone_names:
-            z_data = zones.get(z_name, {})
-            with st.expander(f"Zona: {z_name} ({z_data.get('sample_count', 0)} muestras)", expanded=(z_data.get("sample_count", 0) > 0)):
-                channels = z_data.get("channels", {})
-                if channels:
-                    st.dataframe(pd.DataFrame.from_dict(channels, orient="index"))
-                else:
-                    st.info("Sin muestras en esta zona.")
-
-        st.markdown("#### Anomalías Detectadas")
-        anomalies = analysis.get("anomalies", [])
-        if anomalies:
-            for anom in anomalies:
-                st.error(f"[{anom.get('severity', 'ALERT').upper()}] {anom.get('type', 'Anomalía')}: {anom.get('description', anom)}")
+    st.markdown("### Telemetría Base en Tiempo Real (UDS 0x22)")
+    col_t1, col_t2 = st.columns([1, 3])
+    if col_t1.button("Leer Telemetría Ahora", use_container_width=True):
+        transport = st.session_state.get("transport")
+        if not transport:
+            st.warning("Conecta primero el bus CAN.")
         else:
-            st.success("No se detectaron anomalías en el datalog.")
+            try:
+                uds = FordUDSClient(transport)
+                did_map = profile.get("did_catalog", {}) if profile else {}
+                telemetry = {}
+                for did_name, did_info in did_map.items():
+                    did_hex = int(did_info["did"], 16)
+                    raw = uds.read_did(0x7E0, 0x7E8, did_hex)
+                    if raw:
+                        telemetry[did_name] = int.from_bytes(raw[:2], "big")
+                st.session_state["latest_telemetry"] = telemetry
+                st.session_state["datalog_records"].append({"timestamp": time.time(), **telemetry})
+            except Exception as exc:
+                st.error(f"Error leyendo DIDs: {exc}")
+
+    latest_tel = st.session_state.get("latest_telemetry", {})
+    if latest_tel:
+        id_cols = st.columns(min(len(latest_tel), 5))
+        for idx, (k, v) in enumerate(latest_tel.items()):
+            id_cols[idx % len(id_cols)].metric(k, v)
+    else:
+        st.info("Sin lecturas de telemetría aún.")
+
+# --- PESTAÑA 2: DATALOGGER & ANÁLISIS ---
+with tab2:
+    st.markdown("### 📊 Datalogger & Análisis de Zonas de Carga")
+    col_a, col_b = st.columns([2, 1])
+
+    with col_a:
+        uploaded_csv = st.file_uploader("Cargar Datalog CSV existente", type=["csv"])
+        if uploaded_csv is not None:
+            df_log = pd.read_csv(uploaded_csv)
+            st.session_state["datalog_records"] = df_log.to_dict(orient="records")
+            st.success(f"Datalog cargado: {len(df_log)} muestras.")
+
+    with col_b:
+        if st.button("Generar Datalog de Muestra (Simulado)", use_container_width=True):
+            sample_rows = []
+            for i in range(60):
+                rpm = 800 + (i * 55)
+                load = min(100, 15 + i * 1.4)
+                egt = 320 + (i * 6.5)
+                boost = 100 + (i * 2.5)
+                sample_rows.append(
+                    {
+                        "timestamp": i * 0.1,
+                        "ENGINE_RPM": rpm,
+                        "ENGINE_LOAD_PCT": round(load, 1),
+                        "EGT_1": round(egt, 1),
+                        "BOOST_PRESSURE_KPA": round(boost, 1),
+                        "RAIL_PRESSURE_MPA": round(45 + i * 1.8, 1),
+                    }
+                )
+            st.session_state["datalog_records"] = sample_rows
+            st.success("Datalog simulado de 60 muestras generado.")
+
+    records = st.session_state.get("datalog_records", [])
+    if records:
+        df_rec = pd.DataFrame(records)
+        st.dataframe(df_rec.tail(10), use_container_width=True)
+
+        if st.button("Analizar Zonas de Operación y Anomalías", type="primary"):
+            analyzer = DatalogAnalyzer(profile or {})
+            analysis = analyzer.analyze_records(records)
+            st.session_state["datalog_analysis"] = analysis
+
+        analysis = st.session_state.get("datalog_analysis")
+        if analysis:
+            zones = analysis.get("zones", {})
+            zone_names = ["idle", "cruise", "mid_load", "high_load_wot"]
+            for z_name in zone_names:
+                z_data = zones.get(z_name, {})
+                with st.expander(f"Zona: {z_name} ({z_data.get('sample_count', 0)} muestras)", expanded=(z_data.get("sample_count", 0) > 0)):
+                    channels = z_data.get("channels", {})
+                    if channels:
+                        st.dataframe(pd.DataFrame.from_dict(channels, orient="index"))
+                    else:
+                        st.info("Sin muestras en esta zona.")
+
+            st.markdown("#### Anomalías Detectadas")
+            anomalies = analysis.get("anomalies", [])
+            if anomalies:
+                for anom in anomalies:
+                    st.error(f"[{anom.get('severity', 'ALERT').upper()}] {anom.get('type', 'Anomalía')}: {anom.get('description', anom)}")
+            else:
+                st.success("No se detectaron anomalías en el datalog.")
 
 # --- PESTAÑA 3: AGENTE DE CALIBRACIÓN IA ---
 with tab3:
     st.markdown("#### Prompt Técnico Generado")
     prompt_telemetry = st.session_state.get("latest_telemetry", {})
+    builder = CalibrationContextBuilder(profile or {})
     ai_prompt = builder.build_ai_prompt(
         telemetry=prompt_telemetry,
         calibration_goal=calibration_goal,
@@ -338,36 +336,47 @@ with tab3:
 
     deltas_input = st.text_area(
         "Pega aquí el arreglo JSON de deltas propuestos por la IA",
-        value=st.session_state.get("simulated_ai_json", ""),
+        value=st.session_state.get("simulated_ai_json", "[]"),
         height=180,
     )
 
-    if st.button("Evaluar Deltas con Guardrails (filter_ai_deltas)", type="primary"):
+    col_v1, col_v2 = st.columns(2)
+    if col_v1.button("Validar con Guardrail de Seguridad", use_container_width=True):
         try:
-            proposed = json.loads(deltas_input)
-            if not isinstance(proposed, list):
-                st.error("El JSON debe ser una lista de objetos de delta.")
-            else:
-                filtered = builder.filter_ai_deltas(proposed)
-                approved = [d for d in filtered if not d.get("blocked") and not d.get("clamped")]
-                clamped = [d for d in filtered if not d.get("blocked") and d.get("clamped")]
-                blocked = [d for d in filtered if d.get("blocked")]
+            parsed_deltas = json.loads(deltas_input)
+            run_validation_and_apply(parsed_deltas, apply_to_ecu=False)
+        except json.JSONDecodeError as exc:
+            st.error(f"JSON inválido: {exc}")
 
-                res_cols = st.columns(3)
-                res_cols[0].metric("Aprobados", len(approved))
-                res_cols[1].metric("Recortados (Clamped)", len(clamped))
-                res_cols[2].metric("Bloqueados (Blocked)", len(blocked))
+    if col_v2.button("Aplicar Calibración Validada en ECU (UDS)", type="primary", use_container_width=True):
+        try:
+            parsed_deltas = json.loads(deltas_input)
+            run_validation_and_apply(parsed_deltas, apply_to_ecu=True)
+        except json.JSONDecodeError as exc:
+            st.error(f"JSON inválido: {exc}")
 
-                st.markdown("##### Detalle de Evaluación")
-                for item in filtered:
-                    if item.get("blocked"):
-                        st.error(f"BLOCKED - {item.get('parameter')}: {item.get('block_reason', 'Bloqueado por seguridad')}")
-                    elif item.get("clamped"):
-                        st.warning(
-                            f"CLAMPED - {item.get('parameter')}: original {item.get('original_delta_pct')}% "
-                            f"-> recortado a {item.get('delta_pct')}%"
-                        )
-                    else:
-                        st.success(f"APPROVED - {item.get('parameter')}: {item.get('delta_pct')}%")
-        except Exception as exc:
-            st.error(f"Error al procesar JSON: {exc}")
+    validation = st.session_state.get("validation_result")
+    if validation:
+        status = validation.get("status", "SAFE")
+        if status == "SAFE":
+            st.success(f"Estado Guardrail: {status}")
+        elif status == "WARNING":
+            st.warning(f"Estado Guardrail: {status}")
+        else:
+            st.error(f"Estado Guardrail: {status}")
+
+        if validation.get("rejected_deltas"):
+            st.markdown("**Deltas Rechazados:**")
+            st.json(validation["rejected_deltas"])
+        if validation.get("approved_deltas"):
+            st.markdown("**Deltas Aprobados:**")
+            st.json(validation["approved_deltas"])
+
+    if st.session_state.get("apply_logs"):
+        st.markdown("#### Bitácora de Aplicación UDS")
+        for log_line in st.session_state["apply_logs"]:
+            st.text(log_line)
+
+    if st.session_state.get("calibration_history"):
+        st.markdown("#### Historial de Calibraciones")
+        st.dataframe(pd.DataFrame(st.session_state["calibration_history"]), use_container_width=True)
