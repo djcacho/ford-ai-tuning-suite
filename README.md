@@ -6,29 +6,32 @@ Suite modular en Python para diagnóstico, telemetría UDS sobre CAN-FD, anális
 
 ```text
 ford-ai-tuning-suite/
-├── core/
-│   ├── transport.py          # FordCANTransport: capa CAN / CAN-FD sobre python-can (socketcan / virtual)
-│   ├── uds_client.py         # FordUDSClient: lectura de VIN (0xF190), estrategia (0xF188) y PIDs vía UDS 0x22
-│   └── discovery.py          # FordAutoDiscovery: emparejamiento automático de vehículo por WMI y código de motor
-├── profiles/
-│   ├── super_duty/
-│   │   └── f250_67_powerstroke_md1_2025.json   # F-250 6.7L Power Stroke (Bosch MD1CS006, 10R140)
-│   └── f150/
-│       ├── f150_35_ecoboost_mg1_2024.json    # F-150 3.5L EcoBoost V6 (Bosch MG1CS036, 10R80)
-│       └── f150_50_coyote_mg1_2024.json      # F-150 / Mustang 5.0L Coyote V8 (Bosch MG1CS036, 10R80)
-├── ai_engine/
-│   ├── context_builder.py    # CalibrationContextBuilder: construye prompts con telemetría y ai_safety_guardrails
-│   └── log_analyzer.py       # DatalogAnalyzer: estadísticas por zona RPM/carga y detección de anomalías
-├── tests/
-│   └── mock_ecu_md1.py       # MockFordMD1Simulator: simulador ECU/TCM sobre bus virtual python-can
-├── main.py                   # Orquestador CLI con soporte en vivo, CSV y modo --simulate
-└── requirements.txt          # Dependencias (python-can, can-isotp, pydantic)
+|-- core/
+|   |-- transport.py          # FordCANTransport: capa CAN / CAN-FD sobre python-can (socketcan / virtual)
+|   |-- uds_client.py         # FordUDSClient: lectura de VIN (0xF190), estrategia (0xF188) y PIDs vía UDS 0x22
+|   |-- discovery.py          # FordAutoDiscovery: emparejamiento automático de vehículo por WMI y código de motor
+|-- profiles/
+|   |-- super_duty/
+|   |   |-- f250_67_powerstroke_md1_2025.json   # F-250 6.7L Power Stroke (Bosch MD1CS006, 10R140)
+|   |-- f150/
+|   |   |-- f150_35_ecoboost_mg1_2024.json      # F-150 3.5L EcoBoost V6 (Bosch MG1CS036, 10R80)
+|   |   |-- f150_50_coyote_mg1_2024.json        # F-150 5.0L Coyote V8 (Bosch MG1CS036, 10R80)
+|   |-- mustang/
+|       |-- mustang_50_coyote_mg1_2024.json     # Mustang GT / Dark Horse 5.0L Coyote Gen-4
+|-- ai_engine/
+|   |-- log_analyzer.py       # DatalogAnalyzer: análisis por zonas de RPM y detección de anomalías
+|   |-- context_builder.py    # CalibrationContextBuilder: validación de telemetría, prompts y filtro de deltas
+|-- tests/
+|   |-- mock_ecu_md1.py       # MockFordMD1Simulator: simulador UDS en memoria para F-250 6.7L MD1
+|-- app.py                    # Interfaz gráfica web en Streamlit
+|-- main.py                   # Orquestador CLI principal (simulación, CAN real, CSV y exportación de prompt)
+|-- requirements.txt
 ```
 
-## Módulos Principales
+## Módulos y Responsabilidades
 
 - **`core/`**:
-  - `FordCANTransport` (`core/transport.py`): gestiona la conexión al bus CAN / CAN-FD (`500 kbps` nominal / `2 Mbps` datos) tanto en hardware real (`socketcan`) como en bus `virtual`.
+  - `FordCANTransport` (`core/transport.py`): gestiona la conexión CAN / CAN-FD y las direcciones funcionales/físicas tanto en hardware real (`socketcan`) como en bus `virtual`.
   - `FordUDSClient` (`core/uds_client.py`): envía tramas UDS servicio `0x22` hacia ECM (`0x7E0`/`0x7E8`) y TCM (`0x7E1`/`0x7E9`) y decodifica los valores físicos aplicando `scale`, `offset` y `signed`.
   - `FordAutoDiscovery` (`core/discovery.py`): carga todos los esquemas JSON en `profiles/` y selecciona el perfil exacto a partir del VIN (`wmi` + `engine_code_pos8`).
 - **`profiles/`**:
@@ -70,3 +73,13 @@ python main.py --simulate --samples 12 --goal "Reducir EGT en remolque pesado ma
 # Analizar un datalog CSV existente usando el perfil detectado
 python main.py --simulate --csv ruta/al/datalog.csv --export-prompt calibration_prompt.md
 ```
+
+## Interfaz Gráfica Web (Streamlit)
+
+Para lanzar la interfaz gráfica interactiva con telemetría en vivo, análisis de datalogs CSV y agente de calibración IA con guardrails:
+
+```bash
+streamlit run app.py
+```
+
+Desde la barra lateral podrás seleccionar entre el **Simulador Virtual (F-250 6.7L MD1)** o una **Interfaz CAN-FD Real (`socketcan`)**, autodescubrir el vehículo por VIN y monitorear los límites físicos en tiempo real.
