@@ -1,0 +1,66 @@
+name: Build Windows App (PyInstaller)
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies and PyInstaller
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+
+      - name: Build FordAITuningSuite.exe with PyInstaller
+        shell: pwsh
+        run: |
+          pyinstaller --noconfirm --onedir --noconsole --name FordAITuningSuite `
+            --add-data "app.py;." `
+            --add-data "profiles;profiles" `
+            --add-data "core;core" `
+            --add-data "ai_engine;ai_engine" `
+            --add-data "tests;tests" `
+            --collect-all streamlit `
+            --collect-all can `
+            --collect-all isotp `
+            --collect-all serial `
+            desktop_launcher.py
+
+      - name: Package Windows x64 ZIP
+        shell: pwsh
+        run: |
+          Compress-Archive -Path "dist\FordAITuningSuite\*" -DestinationPath "FordAITuningSuite-Windows-x64.zip" -Force
+
+      - name: Upload Windows Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: FordAITuningSuite-Windows-x64
+          path: FordAITuningSuite-Windows-x64.zip
+
+      - name: Publish / Update GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: "Ford AI Tuning Suite (Windows x64)"
+          body: "Compilación automática para Windows x64 (`FordAITuningSuite-Windows-x64.zip`). Descomprime el archivo y ejecuta `FordAITuningSuite.exe`."
+          files: FordAITuningSuite-Windows-x64.zip
+          make_latest: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
